@@ -13,11 +13,11 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, render_template_string, request, send_file
 
 # ── Config ────────────────────────────────────────────────────────────────────
-LOG_PATH   = Path(os.environ.get('DECKMOVER_LOG', '/logs/deckmover.log'))
-LOG_DIR    = LOG_PATH.parent
+LOG_PATH = Path(os.environ.get('DECKMOVER_LOG', '/logs/deckmover.log'))
+LOG_DIR = LOG_PATH.parent
 CONFIG_FILE = Path('/config/deckmover.env')
-LOCK_FILE  = Path('/tmp/deckmover_cron.lock')
-PORT       = int(os.environ.get('DECKMOVER_WEBUI_PORT', '7575'))
+LOCK_FILE = Path('/tmp/deckmover_cron.lock')
+PORT = int(os.environ.get('DECKMOVER_WEBUI_PORT', '7575'))
 
 app = Flask(__name__)
 
@@ -100,6 +100,20 @@ SETTINGS_GROUPS = [
                 'default': '100',
                 'type': 'number',
                 'help': 'Hard cap on total items processed per run across all users and libraries.',
+            },
+            {
+                'key': 'DECKMOVER_MOVIE_LOOK_BACK',
+                'label': 'Movie Look Back (days)',
+                'default': '0',
+                'type': 'number',
+                'help': 'Only warm in-progress movies last watched within this many days. 0 = no limit.',
+            },
+            {
+                'key': 'DECKMOVER_SHOW_LOOK_BACK',
+                'label': 'Show Look Back (days)',
+                'default': '0',
+                'type': 'number',
+                'help': 'Only warm in-progress and next-episode items for shows last watched within this many days. 0 = no limit.',
             },
             {
                 'key': 'DECKMOVER_WARM_MOVE',
@@ -359,7 +373,7 @@ def api_logs_stream():
             pass
 
         # Tail for new lines, handle rotation
-        inode    = LOG_PATH.stat().st_ino if LOG_PATH.exists() else None
+        inode = LOG_PATH.stat().st_ino if LOG_PATH.exists() else None
         position = LOG_PATH.stat().st_size if LOG_PATH.exists() else 0
 
         try:

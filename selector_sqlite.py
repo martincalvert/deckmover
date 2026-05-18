@@ -64,7 +64,7 @@ def normalize_to_array_root(p: str, array_root: str) -> str:
 
 # ---------- database queries ----------
 
-def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], only_libs: Set[str]) -> List[Tuple[str, int]]:
+def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], only_libs: Set[str], movie_look_back: int = 0, show_look_back: int = 0) -> List[Tuple[str, int]]:
     """
     Query On Deck items for all users.
     Returns list of (file_path, metadata_id) tuples.
@@ -113,8 +113,11 @@ def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], on
             # Strategy: Find next unwatched episodes + partially watched movies
             # For episodes: sort by the season's most recent viewing activity (not the episode's add date)
             # IMPORTANT: Only select ONE episode per show/season (the next unwatched one)
-            query = """
-            SELECT 
+            show_inprog_lb  = f"AND miv.viewed_at > strftime('%s', 'now', '-{show_look_back} days')"  if show_look_back  > 0 else ""
+            show_nextep_lb  = f"AND miv2.viewed_at > strftime('%s', 'now', '-{show_look_back} days')" if show_look_back  > 0 else ""
+            movie_lb        = f"AND miv.viewed_at > strftime('%s', 'now', '-{movie_look_back} days')" if movie_look_back > 0 else ""
+            query = f"""
+            SELECT
                 mp.file as file_path,
                 mi.id as metadata_id,
                 mi.title,
@@ -126,10 +129,10 @@ def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], on
                 mis.view_offset,
                 mis.view_count,
                 mi.added_at,
-                CASE 
+                CASE
                     WHEN mi.metadata_type = 4 AND mis.view_offset > 0 THEN 'partial_episode'
                     WHEN mi.metadata_type = 4 AND miv.viewed_at IS NULL AND mi.parent_id IN (
-                        SELECT DISTINCT mi2.parent_id 
+                        SELECT DISTINCT mi2.parent_id
                         FROM metadata_items mi2
                         LEFT JOIN metadata_item_views miv2 ON mi2.guid = miv2.guid AND miv2.account_id = ?
                         WHERE mi2.metadata_type = 4 AND miv2.viewed_at IS NOT NULL
@@ -139,7 +142,7 @@ def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], on
                 END as item_type,
                 -- For episodes, use the season's most recent viewing activity
                 -- For movies, use the movie's own viewing activity
-                CASE 
+                CASE
                     WHEN mi.metadata_type = 4 THEN (
                         SELECT MAX(COALESCE(mis2.last_viewed_at, miv2.viewed_at))
                         FROM metadata_items mi2
@@ -161,16 +164,17 @@ def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], on
                 AND ls.section_type IN (1, 2)   -- Movie and TV libraries
                 AND (
                     -- Episodes: in-progress episodes (started but not finished)
-                    (mi.metadata_type = 4 AND mis.view_offset > 0)
+                    (mi.metadata_type = 4 AND mis.view_offset > 0 {show_inprog_lb})
                     OR
                     -- Episodes: next unwatched episode of shows that have been started
                     -- Only select the FIRST (lowest index) unwatched episode per season
                     (mi.metadata_type = 4 AND miv.viewed_at IS NULL AND mi.parent_id IN (
-                        SELECT DISTINCT mi2.parent_id 
+                        SELECT DISTINCT mi2.parent_id
                         FROM metadata_items mi2
                         LEFT JOIN metadata_item_views miv2 ON mi2.guid = miv2.guid AND miv2.account_id = ?
-                        WHERE mi2.metadata_type = 4 
+                        WHERE mi2.metadata_type = 4
                         AND miv2.viewed_at IS NOT NULL
+                        {show_nextep_lb}
                         AND mi2.parent_id = mi.parent_id
                     ) AND mi."index" = (
                         SELECT MIN(mi3."index")
@@ -182,10 +186,10 @@ def get_ondeck_items(db_path: str, max_per_user: int, include_libs: Set[str], on
                     ))
                     OR
                     -- Movies: in progress (started, regardless of completion status)
-                    (mi.metadata_type = 1 AND mis.view_offset > 0)
+                    (mi.metadata_type = 1 AND mis.view_offset > 0 {movie_lb})
                 )
             GROUP BY mp.file
-            ORDER BY 
+            ORDER BY
                 -- Sort by most recent viewing activity (for episodes, use season's activity)
                 sort_time DESC
             LIMIT ?
@@ -253,17 +257,19 @@ def main():
     ondeck_enabled = env_bool("DECKMOVER_ONDECK", True)
     ondeck_count = env_int("DECKMOVER_ONDECK_COUNT", 10)
     max_items = env_int("DECKMOVER_MAX_ITEMS", 100)
-    
+    movie_look_back = env_int("DECKMOVER_MOVIE_LOOK_BACK", 0)
+    show_look_back = env_int("DECKMOVER_SHOW_LOOK_BACK", 0)
+
     include_libs = set(env_list("PLEX_LIBRARIES"))
     only_libs = set(env_list("DECKMOVER_LIBRARIES_ONLY"))
-    
+
     array_root = os.environ.get("DECKMOVER_ARRAY_ROOT", "/mnt/user0")
-    
+
     # Collect items
     items = []
-    
+
     if ondeck_enabled:
-        ondeck_items = get_ondeck_items(db_path, ondeck_count, include_libs, only_libs)
+        ondeck_items = get_ondeck_items(db_path, ondeck_count, include_libs, only_libs, movie_look_back, show_look_back)
         items.extend(ondeck_items)
     
     # Deduplicate while preserving order
